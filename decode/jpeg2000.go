@@ -22,8 +22,9 @@ import (
 // Decoded value: Y = (R + X * 2^E) / 10^D
 //
 // The Section 7 payload is a raw JPEG-2000 codestream (no JP2 container).
-// This function delegates to the system libopenjp2 via the cgo-tagged
-// jpeg2000Decode helper. On builds without CGo, it returns ErrCgoRequired.
+// Decoding is pure Go (gopenjpeg, a port of OpenJPEG) and needs no CGo and no
+// system library — see jpeg2000_codestream.go for the codec binding and the
+// decoder settings it pins.
 func JPEG2000(template, data []byte, numPoints int, dst []float64) ([]float64, error) {
 	if len(template) < 10 {
 		return nil, fmt.Errorf("decode: template 5.40 too short (%d bytes)", len(template))
@@ -46,7 +47,7 @@ func JPEG2000(template, data []byte, numPoints int, dst []float64) ([]float64, e
 	if nbits == 0 || numPoints == 0 {
 		// nbits=0 conventionally means "every value equals R/10^D"; some
 		// encoders emit an empty payload in this case rather than a real
-		// codestream. Short-circuit before we hand bytes to libopenjp2.
+		// codestream. Short-circuit before we hand bytes to the codec.
 		v := bias
 		for i := range dst {
 			dst[i] = v

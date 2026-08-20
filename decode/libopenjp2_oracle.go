@@ -1,16 +1,24 @@
-//go:build cgo
+//go:build libopenjp2
 
-// JPEG2000 decoder — links against the system libopenjp2. The matching
-// nocgo stub returns ErrCgoRequired when CGo is off.
+// libopenjp2_oracle.go binds the system libopenjp2 (OpenJPEG 2.x) and is built
+// only with -tags libopenjp2. It is the C reference the pure-Go JPEG-2000
+// decoder in jpeg2000_codestream.go is verified against — nothing in the
+// default build links against it, and it must never be called from production
+// code. It mirrors the -tags libaec oracle the CCSDS port is gated by.
 //
-// Requires libopenjp2 (OpenJPEG 2.x) at link time. Common install paths:
-//   - macOS Homebrew: /opt/homebrew/Cellar/openjpeg/<ver>/{include,lib}
-//     (resolved via pkg-config below)
+// This is the exact decoder configuration this package shipped before the
+// pure-Go port, preserved verbatim so the differential tests compare against
+// the behaviour that was actually in production.
+//
+// Requires libopenjp2 and CGo at build time:
+//   - macOS Homebrew: brew install openjpeg
 //   - Debian/Ubuntu:  apt install libopenjp2-7-dev
 //   - Fedora/RHEL:    dnf install openjpeg2-devel
 //
-// We rely on pkg-config to find the right headers and the right -lopenjp2
-// link line, which keeps the build portable across distros.
+// pkg-config finds the headers and the -lopenjp2 link line, which keeps the
+// build portable across distros.
+//
+//	go test -tags libopenjp2 ./decode/
 package decode
 
 /*
@@ -106,11 +114,11 @@ import (
 	"unsafe"
 )
 
-// jpeg2000Decode runs the JPEG-2000 codestream in `input` through libopenjp2
-// and returns numPoints int32 samples (component 0). Multi-component
-// codestreams are extremely rare in GRIB2; we ignore extra components and
-// log via the returned error if the count looks wrong.
-func jpeg2000Decode(input []byte, numPoints int) ([]int32, error) {
+// libopenjp2Decode runs the JPEG-2000 codestream in `input` through the C
+// libopenjp2 and returns numPoints int32 samples (component 0). It is the
+// oracle: the pure-Go jpeg2000Decode must agree with it bit for bit, and must
+// accept and reject the same inputs.
+func libopenjp2Decode(input []byte, numPoints int) ([]int32, error) {
 	if len(input) == 0 {
 		return nil, fmt.Errorf("decode: empty JPEG-2000 input")
 	}
@@ -186,4 +194,10 @@ func jpeg2000Decode(input []byte, numPoints int) ([]int32, error) {
 	out := make([]int32, numPoints)
 	copy(out, src[:numPoints])
 	return out, nil
+}
+
+// libopenjp2Version reports the version of the C library the oracle is linked
+// against, so a frozen vector file records which reference produced it.
+func libopenjp2Version() string {
+	return C.GoString(C.opj_version())
 }
