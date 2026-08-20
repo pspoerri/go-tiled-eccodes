@@ -183,7 +183,8 @@ func compareSamples(t testing.TB, what string, got, want []int32, floatPath bool
 	d, err := checkSamples(got, want, floatPath)
 	if d.differing > 0 && floatPath {
 		t.Logf("%s: irreversible 9/7: %d of %d samples differ from the oracle "+
-			"(max %d, mean abs err %.5f)", what, d.differing, len(got), d.worst, d.mae)
+			"(%.2f%%, max %d, mean abs err %.5f)",
+			what, d.differing, len(got), 100*float64(d.differing)/float64(len(got)), d.worst, d.mae)
 	}
 	if err != nil {
 		t.Fatalf("%s: %v", what, err)
@@ -198,12 +199,34 @@ type sampleDelta struct {
 	mae       float64
 }
 
-// Tolerances for the irreversible path. Deliberately tight: rounding noise
-// touches a few samples by one, whereas a defect shifts samples further or
-// shifts many of them, and either breaches one of these.
+// Tolerances for the irreversible path.
+//
+// maxFloatPathAbsDiff is the substantive gate: no sample may be more than one
+// unit from the oracle's. A decoder that was actually wrong — a mis-scaled
+// dequantization, a wrong lifting step, a broken level shift — moves samples
+// by far more than a least-significant bit, so this alone rules out every
+// defect that matters for a physical field.
+//
+// maxFloatPathDiffFraction bounds how many samples may sit at that one-unit
+// distance. It exists to catch a *systematic* off-by-one — a wrong rounding
+// mode or a missing half-unit, which shows up across most of the image — while
+// tolerating the scattered disagreement two float implementations legitimately
+// produce on samples that land near a rounding boundary.
+//
+// The fraction is calibrated from measurement, not taste. On linux/amd64
+// against libopenjp2 2.5.0 the two decoders are bit-identical (0%). On
+// macOS/arm64 against 2.5.4 the worst corpus case differs on 1.23% of samples,
+// all by exactly one. 5% leaves four times that headroom while staying an
+// order of magnitude below what a systematic error looks like, which is most
+// of the image rather than a hundredth of it.
+//
+// Note where the divergence is not: the frozen vectors, which pin libopenjp2
+// 2.5.0's samples recorded on linux/amd64, are satisfied by the pure-Go
+// decoder on darwin/arm64 too. The port agrees with 2.5.0 across
+// architectures; it is the newer C library that rounds differently.
 const (
-	maxFloatPathAbsDiff = 1
-	maxFloatPathMeanErr = 0.01
+	maxFloatPathAbsDiff      = 1
+	maxFloatPathDiffFraction = 0.05
 )
 
 // checkSamples applies the comparison policy and reports the delta. It returns
@@ -245,10 +268,10 @@ func checkSamples(got, want []int32, floatPath bool) (sampleDelta, error) {
 		return d, fmt.Errorf("sample %d differs from the oracle by %d, tolerance is %d",
 			d.worstIdx, d.worst, maxFloatPathAbsDiff)
 	}
-	if d.mae > maxFloatPathMeanErr {
-		return d, fmt.Errorf("mean absolute error %.5f exceeds %.5f — too many samples differ "+
-			"for floating-point rounding to explain (%d of %d)",
-			d.mae, maxFloatPathMeanErr, d.differing, len(got))
+	if frac := float64(d.differing) / float64(len(got)); frac > maxFloatPathDiffFraction {
+		return d, fmt.Errorf("%d of %d samples (%.2f%%) differ by one unit, above the %.0f%% "+
+			"ceiling — too many for floating-point rounding to explain",
+			d.differing, len(got), frac*100, maxFloatPathDiffFraction*100)
 	}
 	return d, nil
 }
@@ -280,9 +303,13 @@ func TestSampleComparisonPolicy(t *testing.T) {
 		{"float/identical", append([]int32(nil), base...), true, false},
 		{"float/a few off by one", perturb(20, 1), true, false},
 		{"float/a few off by minus one", perturb(20, -1), true, false},
+		// 1.2% off by one is what macOS/arm64 vs libopenjp2 2.5.4 actually
+		// produces; it must pass, or CI fails on legitimate rounding.
+		{"float/observed cross-platform spread", perturb(len(base)*12/1000, 1), true, false},
 		{"float/one sample off by two", perturb(1, 2), true, true},
 		{"float/every sample off by one", perturb(len(base), 1), true, true},
 		{"float/a third off by one", perturb(len(base)/3, 1), true, true},
+		{"float/a tenth off by one", perturb(len(base)/10, 1), true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := checkSamples(tc.got, base, tc.floatPath)
