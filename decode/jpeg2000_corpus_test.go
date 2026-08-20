@@ -161,6 +161,14 @@ type j2kCase struct {
 	// limited, or because the precision exceeds what the reversible transform
 	// can carry. Only cases without it are round-trip checked.
 	lossy bool
+
+	// floatPath marks a case coded with the irreversible 9/7 wavelet, whose
+	// inverse transform is floating point. Two conforming decoders may differ
+	// by a least-significant bit there — JPEG 2000 requires exact
+	// reconstruction only of the reversible 5/3 path — so these cases are
+	// compared against the oracle within a tolerance rather than bit for bit.
+	// See compareSamples.
+	floatPath bool
 }
 
 // numPoints is how many samples a GRIB message with this codestream would ask
@@ -173,6 +181,9 @@ func (c j2kCase) numPoints() int { return c.w * c.h }
 func encodeCase(t testing.TB, name string, w, h, prec int, sgnd bool, p pattern,
 	seed uint64, lossy bool, opts ...gopenjpeg.EncodeOption,
 ) j2kCase {
+	// floatPath is derived from the encoded bytes rather than from the option
+	// list, so a case can never claim reversibility the codestream does not
+	// have.
 	t.Helper()
 	samples := makeSamples(p, w, h, prec, sgnd, seed)
 	img := gopenjpeg.NewImage(gopenjpeg.ColorSpaceGray, 0, 0, uint32(w), uint32(h),
@@ -193,9 +204,11 @@ func encodeCase(t testing.TB, name string, w, h, prec int, sgnd bool, p pattern,
 	if err := gopenjpeg.Encode(img, &buf, all...); err != nil {
 		t.Fatalf("corpus %q: encode: %v", name, err)
 	}
+	stream := buf.Bytes()
 	return j2kCase{
 		name: name, w: w, h: h, prec: prec, sgnd: sgnd,
-		samples: samples, stream: buf.Bytes(), lossy: lossy,
+		samples: samples, stream: stream, lossy: lossy,
+		floatPath: j2kUsesFloatPath(stream),
 	}
 }
 

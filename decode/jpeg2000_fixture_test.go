@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -108,5 +109,234 @@ func TestICONFixtureShape(t *testing.T) {
 	}
 	if len(stream) < 2 || stream[0] != 0xff || stream[1] != 0x4f {
 		t.Fatalf("payload does not start with the SOC marker")
+	}
+}
+
+// j2kUsesFloatPath reports whether a codestream's main header selects the
+// irreversible 9/7 wavelet, whose inverse transform is floating point.
+//
+// It walks the main-header markers to the COD segment and reads its transform
+// byte (0 = irreversible 9/7, 1 = reversible 5/3). Anything it cannot parse is
+// reported as false, i.e. as the reversible path: that is the conservative
+// answer, because callers use this to decide whether to demand bit-exact
+// agreement with the C oracle, and a wrong "true" would silently relax the
+// gate. Fuzzed and mutated inputs land here too, so it must not panic on any
+// byte sequence.
+//
+// COD segment layout, from the marker: marker(2) Lcod(2) Scod(1)
+// SGcod{prog(1) layers(2) MCT(1)} SPcod{levels(1) cbw(1) cbh(1) style(1)
+// transform(1)} — the transform byte is at offset 13.
+func j2kUsesFloatPath(stream []byte) bool {
+	const (
+		socMarker = 0xFF4F
+		codMarker = 0xFF52
+		sotMarker = 0xFF90
+		sodMarker = 0xFF93
+	)
+	if len(stream) < 4 || uint16(stream[0])<<8|uint16(stream[1]) != socMarker {
+		return false
+	}
+	for off := 2; off+4 <= len(stream); {
+		marker := uint16(stream[off])<<8 | uint16(stream[off+1])
+		if marker == sotMarker || marker == sodMarker {
+			return false // reached the tile data without finding a COD
+		}
+		if marker < 0xFF00 {
+			return false // not a marker: malformed, treat as reversible
+		}
+		segLen := int(uint16(stream[off+2])<<8 | uint16(stream[off+3]))
+		if segLen < 2 || off+2+segLen > len(stream) {
+			return false
+		}
+		if marker == codMarker {
+			if off+13 >= len(stream) || segLen < 12 {
+				return false
+			}
+			return stream[off+13] == 0
+		}
+		off += 2 + segLen
+	}
+	return false
+}
+
+// compareSamples checks decoded samples against the oracle's, applying the
+// right contract for the codestream's wavelet.
+//
+// Reversible (5/3) codestreams must match bit for bit: the transform is
+// integer and exact, so any difference is a defect.
+//
+// Irreversible (9/7) codestreams are compared within a tolerance. Their
+// inverse transform is floating point, and JPEG 2000 mandates exact
+// reconstruction only for the reversible path, so two conforming decoders may
+// round a sample differently. This is not hypothetical: on macOS/arm64 against
+// libopenjp2 2.5.4, a handful of samples per image differ by one, while the
+// same comparison on linux/amd64 against 2.5.0 is bit-identical — the C build's
+// floating-point contraction and the library version both vary there.
+//
+// The tolerance is deliberately tight, so a real defect still fails: no sample
+// may differ by more than one, and the mean absolute error must stay far below
+// a least-significant bit. A decoder that was genuinely wrong would breach one
+// or both — rounding noise touches a few samples by one, a bug shifts many or
+// shifts them further.
+func compareSamples(t testing.TB, what string, got, want []int32, floatPath bool) {
+	t.Helper()
+	d, err := checkSamples(got, want, floatPath)
+	if d.differing > 0 && floatPath {
+		t.Logf("%s: irreversible 9/7: %d of %d samples differ from the oracle "+
+			"(max %d, mean abs err %.5f)", what, d.differing, len(got), d.worst, d.mae)
+	}
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
+// sampleDelta summarises how far a decode is from the oracle's.
+type sampleDelta struct {
+	differing int
+	worst     int32
+	worstIdx  int
+	mae       float64
+}
+
+// Tolerances for the irreversible path. Deliberately tight: rounding noise
+// touches a few samples by one, whereas a defect shifts samples further or
+// shifts many of them, and either breaches one of these.
+const (
+	maxFloatPathAbsDiff = 1
+	maxFloatPathMeanErr = 0.01
+)
+
+// checkSamples applies the comparison policy and reports the delta. It returns
+// an error rather than failing a test so the policy itself can be tested — see
+// TestSampleComparisonPolicy.
+func checkSamples(got, want []int32, floatPath bool) (sampleDelta, error) {
+	var d sampleDelta
+	d.worstIdx = -1
+	if len(got) != len(want) {
+		return d, fmt.Errorf("length mismatch: got %d samples, oracle %d", len(got), len(want))
+	}
+	var sumAbs float64
+	for i := range got {
+		diff := got[i] - want[i]
+		if diff == 0 {
+			continue
+		}
+		if diff < 0 {
+			diff = -diff
+		}
+		d.differing++
+		sumAbs += float64(diff)
+		if diff > d.worst {
+			d.worst, d.worstIdx = diff, i
+		}
+	}
+	if len(got) > 0 {
+		d.mae = sumAbs / float64(len(got))
+	}
+	if d.differing == 0 {
+		return d, nil
+	}
+	if !floatPath {
+		return d, fmt.Errorf("sample %d: got %d, oracle %d (of %d samples; reversible "+
+			"codestream, so this must be bit-exact)",
+			d.worstIdx, got[d.worstIdx], want[d.worstIdx], len(got))
+	}
+	if d.worst > maxFloatPathAbsDiff {
+		return d, fmt.Errorf("sample %d differs from the oracle by %d, tolerance is %d",
+			d.worstIdx, d.worst, maxFloatPathAbsDiff)
+	}
+	if d.mae > maxFloatPathMeanErr {
+		return d, fmt.Errorf("mean absolute error %.5f exceeds %.5f — too many samples differ "+
+			"for floating-point rounding to explain (%d of %d)",
+			d.mae, maxFloatPathMeanErr, d.differing, len(got))
+	}
+	return d, nil
+}
+
+// TestSampleComparisonPolicy tests the comparison itself. A tolerance that
+// cannot fail is worse than no tolerance, so this pins both directions: what
+// the irreversible path is allowed to shrug off, and what it must still catch.
+func TestSampleComparisonPolicy(t *testing.T) {
+	base := make([]int32, 16384)
+	for i := range base {
+		base[i] = int32(i % 4096)
+	}
+	perturb := func(n int, by int32) []int32 {
+		out := append([]int32(nil), base...)
+		for i := 0; i < n && i < len(out); i++ {
+			out[i*7%len(out)] += by
+		}
+		return out
+	}
+
+	for _, tc := range []struct {
+		name      string
+		got       []int32
+		floatPath bool
+		wantErr   bool
+	}{
+		{"reversible/identical", append([]int32(nil), base...), false, false},
+		{"reversible/one sample off by one", perturb(1, 1), false, true},
+		{"float/identical", append([]int32(nil), base...), true, false},
+		{"float/a few off by one", perturb(20, 1), true, false},
+		{"float/a few off by minus one", perturb(20, -1), true, false},
+		{"float/one sample off by two", perturb(1, 2), true, true},
+		{"float/every sample off by one", perturb(len(base), 1), true, true},
+		{"float/a third off by one", perturb(len(base)/3, 1), true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := checkSamples(tc.got, base, tc.floatPath)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("checkSamples err = %v, want error: %v", err, tc.wantErr)
+			}
+		})
+	}
+
+	// The tolerance must not paper over a length mismatch.
+	if _, err := checkSamples(base[:10], base, true); err == nil {
+		t.Fatal("length mismatch accepted")
+	}
+}
+
+// TestJ2KUsesFloatPath checks the header inspector against the corpus, whose
+// cases were built with a known wavelet, and on inputs designed to break it.
+func TestJ2KUsesFloatPath(t *testing.T) {
+	var irreversible, reversible int
+	for _, c := range buildJ2KCorpus(t) {
+		// The corpus names the irreversible cases; the inspector must agree.
+		wantFloat := strings.HasPrefix(c.name, "lossy/97/") || c.name == "lossy/layers"
+		if got := j2kUsesFloatPath(c.stream); got != wantFloat {
+			t.Errorf("%s: j2kUsesFloatPath = %v, want %v", c.name, got, wantFloat)
+		}
+		if wantFloat {
+			irreversible++
+		} else {
+			reversible++
+		}
+	}
+	if irreversible == 0 || reversible == 0 {
+		t.Fatalf("corpus must contain both wavelets: %d irreversible, %d reversible",
+			irreversible, reversible)
+	}
+
+	// The real fixture is reversible 5/3, as ecCodes writes.
+	stream, _ := iconJ2KFixture(t)
+	if j2kUsesFloatPath(stream) {
+		t.Error("ICON-D2 fixture reported as irreversible")
+	}
+
+	// Malformed input must be reported as reversible (the strict answer) and
+	// must not panic. Truncations of a real stream cover the ragged cases.
+	for _, bad := range [][]byte{
+		nil, {}, {0xFF}, {0xFF, 0x4F}, {0x00, 0x00, 0x00, 0x00},
+		{0xFF, 0x4F, 0xFF, 0x52, 0x00, 0x01}, // COD with an impossible length
+		{0xFF, 0x4F, 0xFF, 0x52, 0xFF, 0xFF}, // COD longer than the input
+	} {
+		if j2kUsesFloatPath(bad) {
+			t.Errorf("malformed input %x reported as irreversible", bad)
+		}
+	}
+	for i := 0; i < len(stream) && i < 200; i++ {
+		_ = j2kUsesFloatPath(stream[:i])
 	}
 }

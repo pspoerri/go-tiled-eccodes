@@ -35,10 +35,15 @@ type j2kVector struct {
 	Prec          int    `json:"prec"`
 	Sgnd          bool   `json:"sgnd"`
 	Lossy         bool   `json:"lossy"`
+	FloatPath     bool   `json:"floatPath"`      // irreversible 9/7: compared with tolerance
 	StreamGzB64   string `json:"streamGzBase64"` // the J2K codestream, gzipped
 	StreamSHA256  string `json:"streamSha256"`   // digest of the raw codestream
 	SamplesSHA256 string `json:"samplesSha256"`  // digest of libopenjp2's output
-	NumSamples    int    `json:"numSamples"`
+	// SamplesGzB64 carries libopenjp2's actual samples, and is set only for
+	// FloatPath cases: their contract is a tolerance rather than equality, and
+	// a digest cannot express one.
+	SamplesGzB64 string `json:"samplesGzBase64,omitempty"`
+	NumSamples   int    `json:"numSamples"`
 }
 
 // j2kFixtureVector is the digest for the one codestream written by a real
@@ -109,6 +114,16 @@ func TestJPEG2000FrozenVectors(t *testing.T) {
 			}
 			if len(got) != v.NumSamples {
 				t.Fatalf("got %d samples, want %d", len(got), v.NumSamples)
+			}
+			if v.FloatPath {
+				// Irreversible 9/7: compare against the oracle's recorded
+				// samples within the floating-point tolerance, since a digest
+				// would demand an equality the standard does not guarantee.
+				if v.SamplesGzB64 == "" {
+					t.Fatalf("float-path vector has no recorded samples (regenerate them)")
+				}
+				compareSamples(t, v.Name, got, v.oracleSamples(t), true)
+				return
 			}
 			if d := hex.EncodeToString(sha256OfSamples(got)); d != v.SamplesSHA256 {
 				t.Fatalf("sample digest %s does not match libopenjp2's %s", d, v.SamplesSHA256)
@@ -277,4 +292,51 @@ func sha256OfSamples(s []int32) []byte {
 func sha256OfBytes(b []byte) []byte {
 	h := sha256.Sum256(b)
 	return h[:]
+}
+
+// gzipInt32s encodes samples as little-endian int32 and gzips them, for the
+// float-path vectors that are compared by value rather than by digest.
+func gzipInt32s(t testing.TB, s []int32) string {
+	t.Helper()
+	var raw bytes.Buffer
+	var b [4]byte
+	for _, v := range s {
+		binary.LittleEndian.PutUint32(b[:], uint32(v))
+		raw.Write(b[:])
+	}
+	var gz bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&gz, gzip.BestCompression)
+	if _, err := zw.Write(raw.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(gz.Bytes())
+}
+
+// oracleSamples decodes the recorded libopenjp2 samples of a float-path vector.
+func (v j2kVector) oracleSamples(t testing.TB) []int32 {
+	t.Helper()
+	gz, err := base64.StdEncoding.DecodeString(v.SamplesGzB64)
+	if err != nil {
+		t.Fatalf("%s: samples base64: %v", v.Name, err)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(gz))
+	if err != nil {
+		t.Fatalf("%s: samples gzip: %v", v.Name, err)
+	}
+	defer zr.Close()
+	raw, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatalf("%s: samples gunzip: %v", v.Name, err)
+	}
+	if len(raw)%4 != 0 {
+		t.Fatalf("%s: recorded samples are %d bytes, not a multiple of 4", v.Name, len(raw))
+	}
+	out := make([]int32, len(raw)/4)
+	for i := range out {
+		out[i] = int32(binary.LittleEndian.Uint32(raw[i*4:]))
+	}
+	return out
 }
