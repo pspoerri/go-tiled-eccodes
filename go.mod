@@ -3,7 +3,7 @@ module github.com/pspoerri/go-tiled-eccodes
 go 1.26.2
 
 require (
-	github.com/mgilbir/gopenjpeg v0.1.0
+	github.com/mgilbir/gopenjpeg v0.1.1
 	golang.org/x/sys v0.43.0
 )
 
