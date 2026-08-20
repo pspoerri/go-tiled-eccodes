@@ -64,10 +64,14 @@ jobs:
         run: go test -tags libopenjp2 -count=1 ./decode/
 
   macos:
-    name: macOS (CGO=1)
+    name: macOS (CGO=${{ matrix.cgo }})
     runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cgo: ["0", "1"]
     env:
-      CGO_ENABLED: "1"
+      CGO_ENABLED: ${{ matrix.cgo }}
     steps:
       - uses: actions/checkout@v4
 
@@ -77,16 +81,24 @@ jobs:
           cache: true
 
       - name: Install C dependencies
+        if: matrix.cgo == '1'
         run: brew install libaec openjpeg eccodes
 
       - name: go vet
         run: go vet ./...
 
+      # The CGO=0 job is the one that matters for the shipped decoder on
+      # darwin/arm64: since the JPEG2000 port there is no packing left that
+      # needs CGo, so this is the configuration most users build. It also puts
+      # the pure-Go decoder on a second architecture, where the frozen
+      # libopenjp2 digests (recorded on linux/amd64) still have to hold.
       - name: go test
         run: go test ./... -count=1
 
       - name: go test (eccodes cross-validation)
+        if: matrix.cgo == '1'
         run: go test -tags eccodes -count=1 ./eccodestest
 
       - name: go test (libopenjp2 differential oracle)
+        if: matrix.cgo == '1'
         run: go test -tags libopenjp2 -count=1 ./decode/

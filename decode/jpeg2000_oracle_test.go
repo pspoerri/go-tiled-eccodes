@@ -24,6 +24,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"testing"
 )
@@ -36,7 +37,9 @@ func decodeBoth(input []byte, numPoints int) (goOut, cOut []int32, goErr, cErr e
 	return
 }
 
-// requireSameOutcome asserts full behavioural parity for one input.
+// requireSameOutcome asserts full behavioural parity for one input: the two
+// decoders must agree on acceptance, and on samples to the precision the
+// codestream's wavelet guarantees (see compareSamples).
 func requireSameOutcome(t *testing.T, what string, input []byte, numPoints int) {
 	t.Helper()
 	goOut, cOut, goErr, cErr := decodeBoth(input, numPoints)
@@ -47,15 +50,7 @@ func requireSameOutcome(t *testing.T, what string, input []byte, numPoints int) 
 	if goErr != nil {
 		return // both rejected; the messages need not match, only the verdict
 	}
-	if len(goOut) != len(cOut) {
-		t.Fatalf("%s: length mismatch: pure-Go %d, libopenjp2 %d", what, len(goOut), len(cOut))
-	}
-	for i := range goOut {
-		if goOut[i] != cOut[i] {
-			t.Fatalf("%s: sample %d: pure-Go %d, libopenjp2 %d (of %d samples)",
-				what, i, goOut[i], cOut[i], len(goOut))
-		}
-	}
+	compareSamples(t, what, goOut, cOut, j2kUsesFloatPath(input))
 }
 
 // TestJPEG2000OracleCorpus is the primary gate: every corpus case, decoded by
@@ -163,14 +158,9 @@ func TestJPEG2000OracleMutations(t *testing.T) {
 			continue
 		}
 		bothOK++
-		if len(goOut) != len(cOut) {
-			t.Fatalf("mutation %d: length mismatch %d vs %d", i, len(goOut), len(cOut))
-		}
-		for j := range goOut {
-			if goOut[j] != cOut[j] {
-				t.Fatalf("mutation %d: sample %d: pure-Go %d, libopenjp2 %d", i, j, goOut[j], cOut[j])
-			}
-		}
+		// A mutation can flip the COD transform bit, so the wavelet is read
+		// back off the mutated bytes rather than assumed from the original.
+		compareSamples(t, fmt.Sprintf("mutation %d", i), goOut, cOut, j2kUsesFloatPath(mutated))
 	}
 	// A run where every mutation was rejected would prove nothing about
 	// sample-level agreement, so surface the split rather than hide it.
@@ -206,14 +196,7 @@ func FuzzJPEG2000Oracle(f *testing.F) {
 		if goErr != nil {
 			return
 		}
-		if len(goOut) != len(cOut) {
-			t.Fatalf("length mismatch %d vs %d", len(goOut), len(cOut))
-		}
-		for i := range goOut {
-			if goOut[i] != cOut[i] {
-				t.Fatalf("sample %d: pure-Go %d, libopenjp2 %d", i, goOut[i], cOut[i])
-			}
-		}
+		compareSamples(t, "fuzz", goOut, cOut, j2kUsesFloatPath(input))
 	})
 }
 
@@ -221,11 +204,20 @@ func FuzzJPEG2000Oracle(f *testing.F) {
 // that builds without libopenjp2 stay gated by the C reference. Run it
 // explicitly after changing the corpus:
 //
-//	go test -tags libopenjp2 ./decode/ -run TestGenerateJPEG2000Vectors
+//	J2K_REGEN_VECTORS=1 go test -tags libopenjp2 ./decode/ -run TestGenerateJPEG2000Vectors
 //
 // The recorded digests are libopenjp2's output, never the pure-Go decoder's —
 // recording the port's own output would make the frozen test self-affirming.
+//
+// It is gated behind an environment variable because it WRITES testdata: left
+// to run with the rest of the suite it would rewrite the committed vectors
+// with whatever libopenjp2 the current machine happens to have, so the frozen
+// test would compare against digests produced moments earlier in the same run
+// instead of the reviewed ones, and CI would silently dirty the tree.
 func TestGenerateJPEG2000Vectors(t *testing.T) {
+	if os.Getenv("J2K_REGEN_VECTORS") == "" {
+		t.Skip("set J2K_REGEN_VECTORS=1 to regenerate testdata/j2k_vectors.json")
+	}
 	corpus := buildJ2KCorpus(t)
 	vs := make([]j2kVector, 0, len(corpus))
 	for _, c := range corpus {
@@ -241,18 +233,26 @@ func TestGenerateJPEG2000Vectors(t *testing.T) {
 		if err := zw.Close(); err != nil {
 			t.Fatal(err)
 		}
-		vs = append(vs, j2kVector{
+		v := j2kVector{
 			Name:          c.name,
 			W:             c.w,
 			H:             c.h,
 			Prec:          c.prec,
 			Sgnd:          c.sgnd,
 			Lossy:         c.lossy,
+			FloatPath:     c.floatPath,
 			StreamGzB64:   base64.StdEncoding.EncodeToString(gz.Bytes()),
 			StreamSHA256:  hex.EncodeToString(sha256OfBytes(c.stream)),
 			SamplesSHA256: hex.EncodeToString(sha256OfSamples(samples)),
 			NumSamples:    len(samples),
-		})
+		}
+		if c.floatPath {
+			// A digest cannot express a tolerance, and the irreversible path
+			// is only guaranteed to a least-significant bit, so these cases
+			// carry the oracle's samples themselves to compare against.
+			v.SamplesGzB64 = gzipInt32s(t, samples)
+		}
+		vs = append(vs, v)
 	}
 
 	// The ICON-D2 fixture is recorded too, referenced by name rather than
