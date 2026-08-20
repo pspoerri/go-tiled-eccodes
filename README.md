@@ -3,11 +3,12 @@
 GRIB2 decoder built for one job: serving WGS84 (XYZ) tiles out of mmapped
 weather files at low latency. It is a focused alternative to the read side
 of ECMWF [ecCodes](https://github.com/ecmwf/eccodes), not a drop-in
-replacement for ecCodes' full GRIB/BUFR and key-table surface. The supported
-grid-point packings and grids are pure Go; JPEG2000 (5.40) links
-`libopenjp2` via CGo behind a build tag. CCSDS (5.42) is a pure-Go port of
-libaec. Spherical-harmonic template 5.50 is decoded as coefficients, without
-performing spectral synthesis.
+replacement for ecCodes' full GRIB/BUFR and key-table surface. Every
+supported packing and grid is pure Go and needs no system library: CCSDS
+(5.42) is a port of libaec, JPEG2000 (5.40) a port of OpenJPEG (via
+[gopenjpeg](https://github.com/mgilbir/gopenjpeg)). Spherical-harmonic
+template 5.50 is decoded as coefficients, without performing spectral
+synthesis.
 
 ## Why
 
@@ -20,11 +21,11 @@ cross-compilation) and lean on Go's concurrency model — after optional
 pre-decode setup, the same `*grib.File` can be rendered from
 many goroutines without locking. This library targets exactly that path:
 
-- **Static binary, single-file deployment by default.** Pure-Go `go build`
-  produces a self-contained binary that runs anywhere Go runs, decoding
-  every supported packing except JPEG2000 (5.40) — CCSDS (5.42) is a pure-Go
-  port of libaec and needs no system library. Only JPEG2000 delegates to
-  `libopenjp2` via CGo; see *Optional packings* below.
+- **Static binary, single-file deployment.** Pure-Go `go build` produces a
+  self-contained binary that runs anywhere Go runs and decodes *every*
+  supported packing, JPEG2000 (5.40) and CCSDS (5.42) included. There is no
+  CGo path and no system library to install, so `CGO_ENABLED=0` builds and
+  cross-compilation are unrestricted.
 - **mmap by default.** The OS owns the page cache; you don't pay for
   reads on hot tiles. Decoded grids are cached per-message in a
   `sync.Once` so the first tile pays the decode cost once and every
@@ -40,11 +41,11 @@ many goroutines without locking. This library targets exactly that path:
 
 - **GRIB2 reader** with mmap, lazy message indexing, and
   one-decode-per-message caching.
-- **Nine packing decoders**: simple (5.0), complex (5.2), complex +
-  spatial differencing (5.3), IEEE float (5.4), PNG (5.41), CCSDS (5.42,
-  pure-Go port of libaec), logarithm-preprocessed simple packing (5.61),
-  and spectral simple packing (5.50) — all pure Go — plus JPEG2000 (5.40)
-  via libopenjp2 (CGo, behind a build tag).
+- **Nine packing decoders, all pure Go**: simple (5.0), complex (5.2),
+  complex + spatial differencing (5.3), IEEE float (5.4), JPEG2000 (5.40,
+  port of OpenJPEG), PNG (5.41), CCSDS (5.42, port of libaec),
+  logarithm-preprocessed simple packing (5.61), and spectral simple
+  packing (5.50).
 - **Ten tile-renderable grid types**: regular lat/lon (3.0), rotated
   lat/lon (3.1),
   Mercator (3.10), polar stereographic (3.20), Lambert conformal
@@ -105,7 +106,7 @@ many goroutines without locking. This library targets exactly that path:
 | 5.2  | Complex packing                                 | ✅ |
 | 5.3  | Complex packing + spatial differencing          | ✅ |
 | 5.4  | IEEE float                                      | ✅ |
-| 5.40 | JPEG2000                                        | ✅ — via libopenjp2 (CGo) |
+| 5.40 | JPEG2000                                        | ✅ — pure Go (port of OpenJPEG) |
 | 5.41 | PNG                                             | ✅ |
 | 5.42 | CCSDS                                           | ✅ — pure Go (port of libaec) |
 | 5.50 | Spectral data — simple packing                  | ✅ coefficients; no spectral synthesis |
@@ -132,9 +133,9 @@ many goroutines without locking. This library targets exactly that path:
 go get github.com/pspoerri/go-tiled-eccodes
 ```
 
-Requires the Go version declared in `go.mod` and `golang.org/x/sys`. No other dependencies for the
-default pure-Go build. To decode JPEG2000 (5.40) messages, see *Optional
-packings* below. CCSDS (5.42) is pure Go — no extra setup required.
+Requires the Go version declared in `go.mod`. All dependencies are pure Go
+(`golang.org/x/sys`, and `gopenjpeg` for JPEG2000); there is no system library
+to install and no CGo requirement for any packing.
 
 ### Known limits
 
@@ -146,40 +147,90 @@ packings* below. CCSDS (5.42) is pure Go — no extra setup required.
 | ECMWF local Section 2 | Preserved as raw bytes; MARS/local-definition keys are not interpreted |
 | GRIB1 / BUFR | Out of scope; the indexer rejects non-GRIB2 input |
 
-## Optional packings
+## JPEG2000 (5.40) and its C oracle
 
-JPEG2000 is decoded by linking against a widely-available system library.
-It is gated by Go's standard `cgo` build tag. CCSDS (5.42) is a pure-Go
-port of libaec and requires no system library.
+Template 5.40 carries a raw JPEG 2000 codestream in Section 7. It used to be
+decoded by linking the system `libopenjp2` through CGo; it is now decoded by
+[gopenjpeg](https://github.com/mgilbir/gopenjpeg), a pure-Go port of OpenJPEG.
+Nothing needs to be installed, and `CGO_ENABLED=0` builds decode 5.40 like any
+other packing.
 
-| Packing | Library | Required for |
-|---|---|---|
-| 5.40 JPEG2000 | `libopenjp2` (OpenJPEG 2.x) | DWD ICON-Global pre-2024, ECMWF reanalysis archives |
-
-Install the library:
-
-```sh
-# macOS
-brew install openjpeg
-
-# Debian/Ubuntu
-apt install libopenjp2-7-dev
-
-# Fedora/RHEL
-dnf install openjpeg2-devel
-```
-
-Then build with CGo enabled (the Go default):
+`libopenjp2` is still used — as the reference the port is tested against, never
+in the shipped code. This mirrors how the CCSDS port is gated against `libaec`.
 
 ```sh
-go build ./...                    # CGO_ENABLED defaults to 1; JPEG2000 included
-CGO_ENABLED=0 go build ./...      # pure-Go build; 5.40 returns ErrCgoRequired
+go test ./decode/                        # frozen libopenjp2 digests, no C needed
+go test -tags libopenjp2 ./decode/       # differential: pure Go vs the C library
 ```
 
-When CGo is off and a JPEG2000 message arrives, `DecodeFloat64` returns
-`decode.ErrCgoRequired`. Detect with `errors.Is(err, decode.ErrCgoRequired)`
-and fall back to a pure-Go re-encoding pipeline if your deployment requires
-a fully-static binary.
+The `-tags libopenjp2` build (which also needs CGo and the system library)
+decodes every input twice, once with each implementation, and requires that
+they agree bit for bit *and* accept or reject identically:
+
+| Gate | What it covers |
+|---|---|
+| `TestJPEG2000OracleCorpus` | 92 generated codestreams: the exact configuration ecCodes writes, 2-D and multi-resolution geometries, precisions 1–31, signed samples, tiling, code-block sizes, every progression order, the coder's mode switches, precincts, SOP/EPH/PLT/TLM markers, lossy 9/7 and multi-layer streams, and degenerate geometries |
+| `TestJPEG2000OracleICONFixture` | the one codestream here written by a real producer — the 754,862-sample ICON-D2 field ecCodes emitted through OpenJPEG 2.5 — plus truncation behaviour |
+| `TestJPEG2000OracleMutations` | 400 corrupted copies of that codestream (bit flips, spliced-out runs, truncations); both decoders must reach the same verdict on every one |
+| `FuzzJPEG2000Oracle` | the same comparison, driven continuously by the fuzzer |
+
+Builds without the C library are still gated by it. `TestGenerateJPEG2000Vectors`
+freezes *libopenjp2's* output for the whole corpus into
+`decode/testdata/j2k_vectors.json`, and `TestJPEG2000FrozenVectors` replays it
+on every build, `CGO_ENABLED=0` included. The digests are only ever regenerated
+from the C library — recording the port's own output would make the test
+self-affirming. Regenerate them after changing the corpus:
+
+```sh
+go test -tags libopenjp2 ./decode/ -run TestGenerateJPEG2000Vectors
+```
+
+Two properties are worth calling out because they are decisions, not defaults:
+
+- **Truncated codestreams are rejected.** `libopenjp2` fails closed on a
+  truncated stream (the default of `opj_setup_decoder`, not the relaxed setting
+  `opj_decompress` uses), and the pure-Go decoder is configured to match. A
+  partially reconstructed field is indistinguishable from a real one, so this
+  is the safe behaviour as well as the compatible one.
+- **Only raw codestreams are parsed.** Section 7 never carries a JP2 container,
+  so the decoder is pinned to the raw-codestream format. The JP2 box, palette
+  and ICC-profile parsers are unreachable from GRIB input.
+
+### Performance
+
+Decoding is at parity with the C library it replaced — within a few percent
+either way, depending on which level you measure. Measured on an AMD Ryzen 9
+6900HX (Go 1.26, libopenjp2 2.5.0) on the ICON-D2 fixture, a 1.2 MB codestream
+of 754,862 samples. The codestream column is from a single benchmark run
+containing both decoders, so those two are directly comparable:
+
+| | codestream decode | full message decode | peak RSS | allocs/message |
+|---|---|---|---|---|
+| `libopenjp2` via CGo | 143 ms | 143.0 ms ± 2% | 35 MB | 16 |
+| pure Go, sequential | 147 ms | 139.5 ms ± 1% (−2%) | 36 MB | 344 |
+| pure Go, 16 workers | 28 ms (−80%) | — | — | — |
+
+Parity is recent, and came from two upstream fixes prompted by this port:
+
+- Tier-1 decode of code-blocks shorter than four rows missed gopenjpeg's
+  register-inlined stripe loop and fell into a per-coefficient call path. ecCodes
+  writes every GRIB2 JPEG-2000 field as an `N x 1` image, so meteorological
+  codestreams hit it for every coefficient
+  ([gopenjpeg#11](https://github.com/mgilbir/gopenjpeg/issues/11),
+  [#12](https://github.com/mgilbir/gopenjpeg/pull/12)). Sequential decode of this
+  fixture went from 276 ms to 146 ms.
+- Per-code-block allocation then dominated what was left: 209,452 allocations
+  per message became 344, and bytes allocated fell 46%. That did not change
+  sequential wall time — it never was the wall-time cost — but it removes the GC
+  pressure a tile server would have paid under load, and multi-worker decode
+  gained 11%.
+
+The library decodes one message on one goroutine, as the CGo path did: callers
+here parallelise across messages and tiles, so a hidden fan-out inside a single
+decode would compete with that. gopenjpeg's optional worker pool is what the
+third row measures — its output is identical at any worker count
+(`TestJPEG2000ConcurrencyIsExact` checks this rather than assuming it), so it is
+available to callers whose bottleneck is a single large field.
 
 ### libeccodes (test-only cross-validation)
 

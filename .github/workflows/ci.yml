@@ -53,6 +53,16 @@ jobs:
         if: matrix.cgo == '1'
         run: go test -tags eccodes -count=1 ./eccodestest
 
+      # Differential gate for the pure-Go JPEG2000 (5.40) decoder: every corpus
+      # codestream, the real ICON-D2 fixture and a run of mutated streams are
+      # decoded by both it and the system libopenjp2, which must agree bit for
+      # bit and accept/reject identically. The CGO=0 job runs the same corpus
+      # against this oracle's frozen digests, so a regression is caught there
+      # too — but only this job compares against the C library itself.
+      - name: go test (libopenjp2 differential oracle)
+        if: matrix.cgo == '1'
+        run: go test -tags libopenjp2 -count=1 ./decode/
+
   macos:
     name: macOS (CGO=1)
     runs-on: macos-latest
@@ -77,3 +87,6 @@ jobs:
 
       - name: go test (eccodes cross-validation)
         run: go test -tags eccodes -count=1 ./eccodestest
+
+      - name: go test (libopenjp2 differential oracle)
+        run: go test -tags libopenjp2 -count=1 ./decode/
