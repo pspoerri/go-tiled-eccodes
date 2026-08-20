@@ -1,5 +1,3 @@
-//go:build cgo
-
 package grib_test
 
 import (
@@ -11,7 +9,8 @@ import (
 
 // TestJPEG2000ICOND2 mirrors TestCCSDSICOND2 for template 5.40. JPEG2000
 // is configured by eccodes for lossless mode by default when packingType
-// is set to grid_jpeg, so we expect the same precision as CCSDS.
+// is set to grid_jpeg, so we expect the same precision as CCSDS. Since the
+// pure-Go port this runs on every build, CGo or not.
 func TestJPEG2000ICOND2(t *testing.T) {
 	ref, err := grib.Open(loadTestdata(t, "icon-d2_t_2m.grib2"))
 	if err != nil {

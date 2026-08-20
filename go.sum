@@ -1,2 +1,6 @@
+github.com/mgilbir/golittlecms v0.0.0-20260727161601-f6af7cfe1556 h1:2ZUsOgMhxpHCYC8jyzeEnJZFLYGbXhqjAJWJBvY8q4U=
+github.com/mgilbir/golittlecms v0.0.0-20260727161601-f6af7cfe1556/go.mod h1:8SmvcTVpsTeqGaLqnhlCphGYaBeoeedJQB6AsKNNQxo=
+github.com/mgilbir/gopenjpeg v0.1.0 h1:YieuBT6ci0CR1RGU8CpbqFeDBbz63obe7K0eCwKUPIU=
+github.com/mgilbir/gopenjpeg v0.1.0/go.mod h1:J72BFvnlK6fgFlVEtFycG+kbNYLX04tjzVI6eVmDAho=
 golang.org/x/sys v0.43.0 h1:Rlag2XtaFTxp19wS8MXlJwTvoh8ArU6ezoyFsMyCTNI=
 golang.org/x/sys v0.43.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=
