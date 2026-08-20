@@ -165,13 +165,19 @@ func j2kUsesFloatPath(stream []byte) bool {
 // Reversible (5/3) codestreams must match bit for bit: the transform is
 // integer and exact, so any difference is a defect.
 //
-// Irreversible (9/7) codestreams are compared within a tolerance. Their
-// inverse transform is floating point, and JPEG 2000 mandates exact
-// reconstruction only for the reversible path, so two conforming decoders may
-// round a sample differently. This is not hypothetical: on macOS/arm64 against
-// libopenjp2 2.5.4, a handful of samples per image differ by one, while the
-// same comparison on linux/amd64 against 2.5.0 is bit-identical — the C build's
-// floating-point contraction and the library version both vary there.
+// Irreversible (9/7) codestreams are compared within a tolerance. Their inverse
+// transform is floating point, and the standard does not define conformance
+// there as exact output: ISO/IEC 15444-4 grades the irreversible path by
+// maximum-error thresholds, precisely because differently-rounded float
+// intermediates are permitted. Exact equality on that path is a property of one
+// specific build, not of a correct decoder.
+//
+// The measurement behind this (gopenjpeg issue #14): the pure-Go decoder is
+// bit-identical to libopenjp2 2.5.0 and to a from-source 2.5.4 on linux/amd64,
+// while a darwin/arm64 build of 2.5.4 differs from both by exactly one unit on
+// roughly 1% of samples. The variation is on the C side — the same frozen
+// digests, recorded from libopenjp2 on amd64, are satisfied by the pure-Go
+// decoder on arm64 too.
 //
 // The tolerance is deliberately tight, so a real defect still fails: no sample
 // may differ by more than one, and the mean absolute error must stay far below
